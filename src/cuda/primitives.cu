@@ -742,7 +742,15 @@ namespace ctranslate2 {
   template<>
   template <typename T>
   void cross_device_primitives<Device::CPU, Device::CUDA>::copy(const T* x, T* y, dim_t size) {
+#ifdef CT2_USE_HIP
+    // CT2 accepts pageable host buffers, including short-lived constructor
+    // inputs. Use the stream-aware synchronous HIP copy: the async pageable
+    // path can return success with corrupt data on gfx1010 / ROCm SDK 10.0.0.
+    CUDA_CHECK(hipMemcpyWithStream(y, x, size * sizeof (T), hipMemcpyHostToDevice,
+                                  cuda::get_cuda_stream()));
+#else
     CUDA_CHECK(cudaMemcpyAsync(y, x, size * sizeof (T), cudaMemcpyHostToDevice, cuda::get_cuda_stream()));
+#endif
   }
 
   template<>
