@@ -52,6 +52,8 @@ namespace ctranslate2 {
     // Opt-in gfx1010 dense-weight layout, using FP32 accumulation only.
     bool prefer_cached_gemv();
     bool prefer_attention_gemv();
+    bool prefer_attention_value_gemv();
+    bool prefer_softmax_row_policy();
     rocblas_handle get_rocblas_handle();
 
 #define ROCBLAS_CHECK(ans)                                               \

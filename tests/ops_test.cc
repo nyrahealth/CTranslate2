@@ -827,6 +827,46 @@ TEST_P(OpDeviceFPTest, TopPMask) {
   expect_storage_eq(y.to_float32(), expected, error);
 }
 
+TEST_P(OpDeviceFPTest, SoftMaxRowPolicyReference) {
+  const auto param = GetParam();
+  for (dim_t cols : {1023, 1024, 1500, 2048, 2049}) {
+    for (dim_t rows : {1, 16, 64, 1024}) {
+      SCOPED_TRACE(::testing::Message() << "rows=" << rows << " cols=" << cols);
+      std::vector<float> values(rows * cols);
+      std::vector<int32_t> lengths(rows);
+      for (dim_t i = 0; i < rows * cols; ++i)
+        values[i] = (int(i % 97) - 48) * 0.125f;
+      for (dim_t row = 0; row < rows; ++row)
+        lengths[row] = cols - row % 7;
+      StorageView input = StorageView({rows, cols}, values).to(param.dtype).to(param.device);
+      StorageView mask({rows}, lengths, param.device);
+      StorageView output(param.dtype, param.device);
+      for (bool masked : {false, true}) {
+        if (masked)
+          ops::SoftMax()(input, mask, output);
+        else
+          ops::SoftMax()(input, output);
+        const auto actual = output.to(Device::CPU).to_float32();
+        for (dim_t row = 0; row < rows; ++row) {
+          const dim_t size = masked ? lengths[row] : cols;
+          double sum = 0;
+          for (dim_t col = 0; col < size; ++col)
+            sum += std::exp(double(values[row * cols + col]));
+          for (dim_t col = 0; col < cols; ++col) {
+            const double ref = col < size ? std::exp(double(values[row * cols + col])) / sum : 0;
+            const float got = actual.data<float>()[row * cols + col];
+            ASSERT_TRUE(std::isfinite(got));
+            if (col >= size)
+              ASSERT_EQ(got, 0);
+            else
+              ASSERT_NEAR(got, ref, param.dtype == DataType::BFLOAT16 ? 0.0001 : 0.00002);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_P(OpDeviceFPTest, SoftMax) {
   const Device device = GetParam().device;
   const DataType dtype = GetParam().dtype;

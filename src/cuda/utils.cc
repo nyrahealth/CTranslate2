@@ -161,14 +161,16 @@ namespace ctranslate2 {
       return handle.get();
     }
 
-    static bool supports_fp32_gemv() {
-      if (use_true_fp16_gemm())
-        return false;
+    static bool is_gfx1010() {
       int device;
       CUDA_CHECK(cudaGetDevice(&device));
       const auto& prop = get_device_properties(device);
       return std::strncmp(prop.gcnArchName, "gfx1010", 7) == 0
         && (prop.gcnArchName[7] == '\0' || prop.gcnArchName[7] == ':');
+    }
+
+    static bool supports_fp32_gemv() {
+      return !use_true_fp16_gemm() && is_gfx1010();
     }
 
     bool prefer_cached_gemv() {
@@ -179,6 +181,16 @@ namespace ctranslate2 {
     bool prefer_attention_gemv() {
       static const bool enabled = read_bool_from_env("CT2_HIP_ATTENTION_GEMV", false);
       return enabled && supports_fp32_gemv();
+    }
+
+    bool prefer_attention_value_gemv() {
+      static const bool enabled = read_bool_from_env("CT2_HIP_ATTENTION_VALUE_GEMV", false);
+      return enabled && supports_fp32_gemv();
+    }
+
+    bool prefer_softmax_row_policy() {
+      static const bool enabled = read_bool_from_env("CT2_HIP_SOFTMAX_ROW_POLICY", false);
+      return enabled && is_gfx1010();
     }
 #endif
 

@@ -648,17 +648,18 @@ namespace ctranslate2 {
 #ifdef CT2_USE_HIP
     // Single-query Medium attention on gfx1010. Row-major A is the vector;
     // row-major B is a column-major 64 x length matrix for rocBLAS.
-    // Keep value products on GEMM: different FP32 reduction orders can
-    // change rounded FP16 outputs and flip close decoder token choices.
+    // Value GEMV requires separate experimental consent: different FP32
+    // reductions can flip close token choices, not just word timestamps.
     const dim_t length = transpose_b ? n : k;
     const bool query_key = transpose_b && k == 64
       && ((length >= 1 && length <= 448) || length == 1500);
+    const bool value = !transpose_b && n == 64 && length == 1500;
     if (!transpose_a && m == 1 && batch_size == 16
-        && query_key
+        && ((query_key && cuda::prefer_attention_gemv())
+            || (value && cuda::prefer_attention_value_gemv()))
         && lda == k && ldb == 64 && ldc == n
         && stridea == k && strideb == 64 * length && stridec == n
-        && alpha == (transpose_b ? 0.125f : 1.f) && beta == 0.f
-        && cuda::prefer_attention_gemv()) {
+        && alpha == (transpose_b ? 0.125f : 1.f) && beta == 0.f) {
       ROCBLAS_CHECK(rocblas_hshgemv_strided_batched(
         cuda::get_rocblas_handle(),
         transpose_b ? rocblas_operation_transpose : rocblas_operation_none,

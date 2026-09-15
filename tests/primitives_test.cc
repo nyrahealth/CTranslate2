@@ -64,7 +64,7 @@ TEST(HipAttentionTest, BatchedGemvAndFallbacks) {
     GTEST_SKIP() << "HIP GPU required";
   if (read_bool_from_env("CT2_CUDA_TRUE_FP16_GEMM", true))
     GTEST_SKIP() << "FP32 reference requires CT2_CUDA_TRUE_FP16_GEMM=0";
-  // Run in fresh processes with the attention flag both enabled and disabled.
+  // Run fresh processes for all query/key and experimental value flag combinations.
   // Dyadic inputs keep the FP32 reduction exact; reference indexing is row-major.
   auto check = [](bool tb, dim_t length, dim_t rows, dim_t batch,
                   dim_t padding, bool broadcast, bool ta, float alpha, float beta) {

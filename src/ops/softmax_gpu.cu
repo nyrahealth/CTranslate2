@@ -1,5 +1,7 @@
 #include "ctranslate2/ops/softmax.h"
 
+#include <type_traits>
+
 #include "cuda/helpers.h"
 #include "cuda/utils.h"
 
@@ -247,7 +249,16 @@ namespace ctranslate2 {
                                     const int32_t* lengths,
                                     T* y) {
       const dim3 grid(rows);
-      const dim3 block(cuda::get_block_size(cols));
+      dim3 block(cuda::get_block_size(cols));
+#ifdef CT2_USE_HIP
+      // Experimental gfx1010 launch policy; FP32 reductions still change order.
+      // Preserve log-softmax, other dtypes and unqualified widths unchanged.
+      if (std::is_same<T, __half>::value
+          && std::is_same<Epilogue<T, float, T>,
+                          at::native::SoftMaxForwardEpilogue<T, float, T>>::value
+          && cols >= 1024 && cols <= 2048 && cuda::prefer_softmax_row_policy())
+        block.x = rows >= 1024 ? 64 : rows >= 64 ? 256 : 512;
+#endif
       at::native::cunn_SoftMaxForward<T, float, T, cuda::index_t, int32_t, Epilogue>
         <<<grid, block, block.x * sizeof (float), stream>>>(y,
                                                             x,
