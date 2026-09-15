@@ -645,6 +645,31 @@ namespace ctranslate2 {
                                                     float beta,
                                                     float16_t* c, dim_t ldc, dim_t stridec,
                                                     dim_t batch_size) {
+#ifdef CT2_USE_HIP
+    // Single-query Medium attention on gfx1010. Row-major A is the vector;
+    // row-major B is a column-major 64 x length matrix for rocBLAS.
+    // Keep unmeasured layouts and self-attention value products on GEMM.
+    const dim_t length = transpose_b ? n : k;
+    const bool query_key = transpose_b && k == 64
+      && ((length >= 1 && length <= 448) || length == 1500);
+    const bool attention_value = !transpose_b && n == 64 && length == 1500;
+    if (!transpose_a && m == 1 && batch_size == 16
+        && (query_key || attention_value)
+        && lda == k && ldb == 64 && ldc == n
+        && stridea == k && strideb == 64 * length && stridec == n
+        && alpha == (transpose_b ? 0.125f : 1.f) && beta == 0.f
+        && cuda::prefer_attention_gemv()) {
+      ROCBLAS_CHECK(rocblas_hshgemv_strided_batched(
+        cuda::get_rocblas_handle(),
+        transpose_b ? rocblas_operation_transpose : rocblas_operation_none,
+        64, length, &alpha,
+        reinterpret_cast<const rocblas_half*>(b), ldb, strideb,
+        reinterpret_cast<const rocblas_half*>(a), 1, stridea,
+        &beta, reinterpret_cast<rocblas_half*>(c), 1, stridec, batch_size));
+      return;
+    }
+#endif
+
     const __half alpha_h = alpha;
     const __half beta_h = beta;
 

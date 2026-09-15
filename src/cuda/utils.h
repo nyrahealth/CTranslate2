@@ -51,6 +51,7 @@ namespace ctranslate2 {
 #ifdef CT2_USE_HIP
     // Opt-in gfx1010 dense-weight layout, using FP32 accumulation only.
     bool prefer_cached_gemv();
+    bool prefer_attention_gemv();
     rocblas_handle get_rocblas_handle();
 
 #define ROCBLAS_CHECK(ans)                                               \

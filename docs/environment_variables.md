@@ -35,6 +35,19 @@ layouts for CrisperWhisper Medium in the tested workload, per replica). Enable
 only with sufficient GPU memory; normal allocation-error handling still applies.
 Model weights must remain immutable for the layer lifetime. Set before import.
 
+## `CT2_HIP_ATTENTION_GEMV`
+
+Use FP32-accumulating rocBLAS GEMV for measured single-query FP16 attention
+layouts on HIP gfx1010 (RX 5700 XT). Disabled by default; set to `1` before
+import. Independent of `CT2_HIP_CACHE_DENSE_WEIGHTS`, with no persistent weight
+copy. Requires FP32 GEMM accumulation (`CT2_CUDA_TRUE_FP16_GEMM=0`, or the model's
+precision setting). CUDA and other HIP architectures are unaffected.
+
+The qualified shapes are Medium's 16 heads of width 64: query/key products at
+self-attention lengths 1–448 and cross-attention length 1500, and cross-attention
+value products at length 1500. Other shapes, strides, scaling factors,
+multi-query operations, and true FP16 accumulation retain the original GEMM.
+
 ## `CT2_CUDA_ALLOW_BF16`
 
 Allow using BF16 computation on GPU even if the device does not have efficient BF16 support.

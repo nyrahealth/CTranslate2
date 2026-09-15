@@ -161,15 +161,24 @@ namespace ctranslate2 {
       return handle.get();
     }
 
-    bool prefer_cached_gemv() {
-      static const bool enabled = read_bool_from_env("CT2_HIP_CACHE_DENSE_WEIGHTS", false);
-      if (!enabled || use_true_fp16_gemm())
+    static bool supports_fp32_gemv() {
+      if (use_true_fp16_gemm())
         return false;
       int device;
       CUDA_CHECK(cudaGetDevice(&device));
       const auto& prop = get_device_properties(device);
       return std::strncmp(prop.gcnArchName, "gfx1010", 7) == 0
         && (prop.gcnArchName[7] == '\0' || prop.gcnArchName[7] == ':');
+    }
+
+    bool prefer_cached_gemv() {
+      static const bool enabled = read_bool_from_env("CT2_HIP_CACHE_DENSE_WEIGHTS", false);
+      return enabled && supports_fp32_gemv();
+    }
+
+    bool prefer_attention_gemv() {
+      static const bool enabled = read_bool_from_env("CT2_HIP_ATTENTION_GEMV", false);
+      return enabled && supports_fp32_gemv();
     }
 #endif
 
