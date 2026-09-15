@@ -44,9 +44,11 @@ copy. Requires FP32 GEMM accumulation (`CT2_CUDA_TRUE_FP16_GEMM=0`, or the model
 precision setting). CUDA and other HIP architectures are unaffected.
 
 The qualified shapes are Medium's 16 heads of width 64: query/key products at
-self-attention lengths 1–448 and cross-attention length 1500, and cross-attention
-value products at length 1500. Other shapes, strides, scaling factors,
-multi-query operations, and true FP16 accumulation retain the original GEMM.
+self-attention lengths 1–448 and cross-attention length 1500. Value products
+retain the original GEMM: although both paths accumulate in FP32, changing the
+reduction order can move FP16 results across rounding boundaries and alter
+close decoder token choices. Other shapes, strides, scaling factors,
+multi-query operations, and true FP16 accumulation also retain the original GEMM.
 
 ## `CT2_CUDA_ALLOW_BF16`
 

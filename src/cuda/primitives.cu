@@ -648,13 +648,13 @@ namespace ctranslate2 {
 #ifdef CT2_USE_HIP
     // Single-query Medium attention on gfx1010. Row-major A is the vector;
     // row-major B is a column-major 64 x length matrix for rocBLAS.
-    // Keep unmeasured layouts and self-attention value products on GEMM.
+    // Keep value products on GEMM: different FP32 reduction orders can
+    // change rounded FP16 outputs and flip close decoder token choices.
     const dim_t length = transpose_b ? n : k;
     const bool query_key = transpose_b && k == 64
       && ((length >= 1 && length <= 448) || length == 1500);
-    const bool attention_value = !transpose_b && n == 64 && length == 1500;
     if (!transpose_a && m == 1 && batch_size == 16
-        && (query_key || attention_value)
+        && query_key
         && lda == k && ldb == 64 && ldc == n
         && stridea == k && strideb == 64 * length && stridec == n
         && alpha == (transpose_b ? 0.125f : 1.f) && beta == 0.f
