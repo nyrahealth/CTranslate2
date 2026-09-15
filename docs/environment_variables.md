@@ -44,8 +44,8 @@ copy. Requires FP32 GEMM accumulation (`CT2_CUDA_TRUE_FP16_GEMM=0`, or the model
 precision setting). CUDA and other HIP architectures are unaffected.
 
 The qualified shapes are Medium's 16 heads of width 64: query/key products at
-self-attention lengths 1–448 and cross-attention length 1500. Value products
-retain the original GEMM: although both paths accumulate in FP32, changing the
+self-attention lengths 1–448 and cross-attention length 1500. Unless the separate
+`CT2_HIP_ATTENTION_VALUE_GEMV` flag is enabled, value products retain the original GEMM: although both paths accumulate in FP32, changing the
 reduction order can move FP16 results across rounding boundaries and alter
 close decoder token choices. Other shapes, strides, scaling factors,
 multi-query operations, and true FP16 accumulation also retain the original GEMM.
@@ -53,7 +53,7 @@ multi-query operations, and true FP16 accumulation also retain the original GEMM
 
 ### Performance and output-compatibility tradeoff
 
-Local CrisperWhisper Medium tests on an RX 5700 XT (`gfx1010`, ROCm SDK 10.0.0,
+Earlier local CrisperWhisper Medium tests on an RX 5700 XT (`gfx1010`, ROCm SDK 10.0.0,
 FP16 storage with FP32 accumulation, dense-weight cache enabled) found:
 
 | Attention implementation | Observed request-time reduction | Output agreement |
@@ -80,14 +80,45 @@ comparisons (98,304 output elements compared). A lowest-token-index tie rule
 restored one recording's baseline behavior but moved another further away;
 it is not part of this implementation.
 
-For that reason, the current flag retains value GEMM and the original Top-1
-behavior. It remains **disabled by default**. Full-attention GEMV is a research
-option for workloads that accept output variation, not a qualified default or
-a currently selectable mode of this flag. Its implementation is preserved in
-commit `edf455ad`; commit `f367829d` narrows dispatch to query/key products.
-Re-enabling value GEMV requires a separate implementation change and renewed
-workload-specific text, timestamp, and numerical validation. The observed 7%
-is not a performance ceiling; further value-path optimization remains open.
+For that reason, the query/key flag alone retains value GEMM and the original
+Top-1 behavior. It remains **disabled by default**. The historical full-attention
+implementation is preserved in `edf455ad`; `f367829d` narrowed that flag to
+query/key products. The separate experimental value flag below now makes the
+tradeoff explicit without changing the query/key flag's meaning.
+
+**Only the RX 5700 XT has been tested.** See the [gfx1010 qualification and
+profiles](rocm_gfx1010.md) for the new individual/combined measurements, reference
+baseline definitions, validation limits, and explicit personal production profile.
+The historical percentages above are not additive to those measurements.
+
+## `CT2_HIP_ATTENTION_VALUE_GEMV`
+
+**Experimental; disabled by default.** Enable FP32-accumulating rocBLAS GEMV for
+single-query FP16 cross-attention value products on gfx1010: 16 heads, width 64,
+length 1500, compact strides, alpha 1 and beta 0. Other cases retain GEMM.
+Requires FP32 GEMM accumulation and is independent of `CT2_HIP_ATTENTION_GEMV`
+and the dense cache. Enable both attention flags for full attention GEMV.
+No extra persistent allocation. Set before import; CPU/CUDA/other HIP GPUs are
+unaffected. **Only tested on an RX 5700 XT.**
+
+Changing reduction order can change **words as well as timestamps**. Text-only
+consumers must still accept this tradeoff. This flag neither disables timestamps
+nor changes Top-1 selection. Do not treat it as a baseline-equivalent default.
+
+## `CT2_HIP_SOFTMAX_ROW_POLICY`
+
+**Experimental; disabled by default.** For ordinary FP16 softmax on gfx1010,
+widths 1024–2048 use 64 threads for >=1024 rows, 256 for >=64 rows, and 512
+otherwise. Retains the existing formula, FP32 reduction, stream and mask behavior;
+log-softmax, other dtypes and widths use their original launch geometry. Set
+before import. CPU/CUDA/other HIP GPUs are unaffected. **Only tested on an
+RX 5700 XT.**
+
+The changed reduction order can alter FP16 results, token choices and word
+alignment. A six-recording check with conservative attention changed one word
+on one recording and matched boundaries by up to 1.54 seconds. It does not add
+persistent allocations or disable timestamps. Keep off when that output
+variation is unacceptable; see [measured profiles](rocm_gfx1010.md).
 
 ## `CT2_CUDA_ALLOW_BF16`
 
