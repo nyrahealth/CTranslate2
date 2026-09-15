@@ -50,6 +50,45 @@ reduction order can move FP16 results across rounding boundaries and alter
 close decoder token choices. Other shapes, strides, scaling factors,
 multi-query operations, and true FP16 accumulation also retain the original GEMM.
 
+
+### Performance and output-compatibility tradeoff
+
+Local CrisperWhisper Medium tests on an RX 5700 XT (`gfx1010`, ROCm SDK 10.0.0,
+FP16 storage with FP32 accumulation, dense-weight cache enabled) found:
+
+| Attention implementation | Observed request-time reduction | Output agreement |
+| --- | --- | --- |
+| Query/key GEMV, value GEMM (current flag) | About 7% | Exact baseline text and word timestamps on six tested recordings |
+| Query/key and value GEMV (earlier experiment) | About 26% on the two regression recordings | Some token choices and word timestamps changed |
+
+These are bounded local measurements, not portable performance guarantees or
+proof of general output equivalence. Recordings ranged from approximately
+78 to 232 seconds. The query/key-only regression comparison used three passes
+per recording per arm, with two warm observations contributing to each median;
+additional recordings were checked once per arm. The recordings are private
+and are not distributed as a reproducible public benchmark. Both experiments
+used the same pinned model; neither establishes transcription accuracy against
+human ground truth or equivalence to CUDA.
+
+An eight-combination ablation isolated the two observed close-score divergences
+to the cross-attention value product. Small numerical differences created exact
+FP16 score ties, which changed greedy token selection, subsequent continuation
+context, and alignment. This was **not evidence that value GEMV was less
+numerically accurate**: on identical inputs at those decisions, GEMV was closer
+to an independent FP64 reference in 137 of the 151 differing value-output
+comparisons (98,304 output elements compared). A lowest-token-index tie rule
+restored one recording's baseline behavior but moved another further away;
+it is not part of this implementation.
+
+For that reason, the current flag retains value GEMM and the original Top-1
+behavior. It remains **disabled by default**. Full-attention GEMV is a research
+option for workloads that accept output variation, not a qualified default or
+a currently selectable mode of this flag. Its implementation is preserved in
+commit `edf455ad`; commit `f367829d` narrows dispatch to query/key products.
+Re-enabling value GEMV requires a separate implementation change and renewed
+workload-specific text, timestamp, and numerical validation. The observed 7%
+is not a performance ceiling; further value-path optimization remains open.
+
 ## `CT2_CUDA_ALLOW_BF16`
 
 Allow using BF16 computation on GPU even if the device does not have efficient BF16 support.
