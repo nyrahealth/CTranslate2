@@ -20,6 +20,21 @@ Allocating memory on the GPU with `cudaMalloc` is costly and is best avoided in 
 * `cuda_malloc_async` (default for CUDA >= 11.2)<br/>Uses the [asynchronous allocator with memory pools](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html) introduced in CUDA 11.2.
 * `cub_caching` (default for CUDA < 11.2)<br/>Uses the caching allocator from the [CUB project](https://github.com/NVIDIA/cub).
 
+## `CT2_HIP_CACHE_DENSE_WEIGHTS`
+
+Opt in to replica-local FP16 dense-weight layouts for single-token inference on
+AMD gfx1010 (RX 5700 XT). Disabled by default; ignored on CPU, CUDA and other HIP
+architectures. Requires FP32 accumulation (`CT2_CUDA_TRUE_FP16_GEMM=0`, or a model
+that selects this automatically). Uses existing rocBLAS GEMV operations.
+
+The first eligible call transposes and retains a second copy of the layer's full
+weights. Multi-token and selected-weight calls keep their original path; weight
+selection invalidates the cache. Layouts are released with the owning layer.
+This increases both first-use latency and memory usage (about 773 MiB additional
+layouts for CrisperWhisper Medium in the tested workload, per replica). Enable
+only with sufficient GPU memory; normal allocation-error handling still applies.
+Model weights must remain immutable for the layer lifetime. Set before import.
+
 ## `CT2_CUDA_ALLOW_BF16`
 
 Allow using BF16 computation on GPU even if the device does not have efficient BF16 support.

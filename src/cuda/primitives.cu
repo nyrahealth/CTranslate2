@@ -3,6 +3,7 @@
 #ifdef CT2_USE_HIP
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
+#include <limits>
 #include <thrust/extrema.h>
 #define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
@@ -514,6 +515,23 @@ namespace ctranslate2 {
                                       float beta,
                                       float16_t* c, dim_t ldc,
                                       const float16_t*) {
+#ifdef CT2_USE_HIP
+    if (!transpose_a && !transpose_b && m == 1 && n > 0 && k > 0
+        && lda == k && ldb == n && ldc == n
+        && n <= std::numeric_limits<rocblas_int>::max()
+        && k <= std::numeric_limits<rocblas_int>::max()
+        && cuda::prefer_cached_gemv()) {
+      // Row-major x*W is column-major W*x. HSH keeps FP16 storage but
+      // accumulates in FP32; beta and the caller's epilogue are unchanged.
+      ROCBLAS_CHECK(rocblas_hshgemv_strided_batched(
+        cuda::get_rocblas_handle(), rocblas_operation_none, n, k,
+        &alpha, reinterpret_cast<const rocblas_half*>(b), ldb, 0,
+        reinterpret_cast<const rocblas_half*>(a), 1, 0, &beta,
+        reinterpret_cast<rocblas_half*>(c), 1, 0, 1));
+      return;
+    }
+#endif
+
     const __half alpha_h = alpha;
     const __half beta_h = beta;
 

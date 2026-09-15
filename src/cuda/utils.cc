@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -128,6 +129,49 @@ namespace ctranslate2 {
       static thread_local CublasHandle cublas_handle;
       return cublas_handle.get();
     }
+
+#ifdef CT2_USE_HIP
+    // Do not cast an opaque hipBLAS handle to rocBLAS. Keep the public rocBLAS
+    // handle on its native worker, with the same stream and device lifetime.
+    class RocblasHandle {
+    public:
+      RocblasHandle() {
+        CUDA_CHECK(cudaGetDevice(&_device));
+        ROCBLAS_CHECK(rocblas_create_handle(&_handle));
+        try {
+          ROCBLAS_CHECK(rocblas_set_stream(_handle, get_cuda_stream()));
+          ROCBLAS_CHECK(rocblas_set_atomics_mode(_handle, rocblas_atomics_not_allowed));
+        } catch (...) {
+          rocblas_destroy_handle(_handle);
+          throw;
+        }
+      }
+      ~RocblasHandle() {
+        ScopedDeviceSetter scoped_device_setter(Device::CUDA, _device);
+        rocblas_destroy_handle(_handle);
+      }
+      rocblas_handle get() const { return _handle; }
+    private:
+      int _device;
+      rocblas_handle _handle;
+    };
+
+    rocblas_handle get_rocblas_handle() {
+      static thread_local RocblasHandle handle;
+      return handle.get();
+    }
+
+    bool prefer_cached_gemv() {
+      static const bool enabled = read_bool_from_env("CT2_HIP_CACHE_DENSE_WEIGHTS", false);
+      if (!enabled || use_true_fp16_gemm())
+        return false;
+      int device;
+      CUDA_CHECK(cudaGetDevice(&device));
+      const auto& prop = get_device_properties(device);
+      return std::strncmp(prop.gcnArchName, "gfx1010", 7) == 0
+        && (prop.gcnArchName[7] == '\0' || prop.gcnArchName[7] == ':');
+    }
+#endif
 
 #ifdef CT2_WITH_CUDNN
     class CudnnHandle {

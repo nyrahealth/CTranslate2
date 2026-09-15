@@ -141,6 +141,9 @@ namespace ctranslate2 {
       const StorageView* _qzero;
       const StorageView* _u8_shift_compensation;
       StorageView _partial_weight;
+      // Replica-local, lazily prepared layout of immutable full weights.
+      // Dense calls are serialized by the replica worker, like other layer state.
+      mutable StorageView _cached_weight;
       StorageView _partial_bias;
       StorageView _partial_qscale;
       StorageView _partial_u8_shift_compensation;
