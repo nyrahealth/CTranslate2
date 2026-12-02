@@ -74,6 +74,23 @@ TEST_P(StorageViewDeviceTest, HalfConversion) {
   expect_storage_eq(b.to_float32(), a);
 }
 
+// Run this test in a fresh process: earlier GPU work can mask the HIP
+// pageable-copy failure. Check transfer values before involving GEMM/FP16.
+TEST_P(StorageViewDeviceTest, PageableHostCopy) {
+  const Device device = GetParam();
+  const StorageView source({4, 5}, std::vector<float>{
+    1.229355, .613804, .400132, -1.239135, -1.782431,
+    .952620, -.849226, 1.196964, -.167603, .188656,
+    .701979, .952979, .849013, 1.627527, .742893,
+    .052268, 1.588265, -.497923, .071221, -.320372});
+  // Exercise the short-lived pageable constructor source first, matching the
+  // initial expected-result allocation in the isolated GEMM regression.
+  const StorageView preceding({8}, std::vector<float>(8, 0), device);
+  const StorageView transferred = source.to(device);
+  expect_storage_eq(transferred, source);
+  expect_storage_eq(transferred.to_float16().to_float32(), source, .01f);
+}
+
 INSTANTIATE_TEST_SUITE_P(CPU, StorageViewDeviceTest, ::testing::Values(Device::CPU));
 #ifdef CT2_WITH_CUDA
 INSTANTIATE_TEST_SUITE_P(CUDA, StorageViewDeviceTest, ::testing::Values(Device::CUDA));

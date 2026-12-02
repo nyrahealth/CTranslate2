@@ -268,3 +268,108 @@ INSTANTIATE_TEST_SUITE_P(CUDA, LayerDeviceFPTest,
                                            FloatType{Device::CUDA, DataType::BFLOAT16, 1e-2}),
                          fp_test_name);
 #endif
+
+#ifdef CT2_USE_HIP
+#include "env.h"
+
+namespace {
+  class DenseTestModel : public models::Model {
+  public:
+    DenseTestModel(const StorageView& weight, const StorageView* bias) {
+      register_variable("dense/weight", weight);
+      if (bias)
+        register_variable("dense/bias", *bias);
+      set_compute_type(ComputeType::FLOAT16, Device::CUDA, 0, false);
+    }
+  protected:
+    std::unique_ptr<Model> clone() const override { return nullptr; }
+  };
+}
+
+TEST(HipDenseTest, LayerOwnedWeights) {
+  if (get_device_count(Device::CUDA) == 0)
+    GTEST_SKIP() << "HIP GPU required";
+  // This opt-in regression is run separately from other tests in a fresh process.
+  if ((!read_bool_from_env("CT2_HIP_CACHE_DENSE_WEIGHTS")
+      || read_bool_from_env("CT2_CUDA_TRUE_FP16_GEMM", true)))
+    GTEST_SKIP() << "Requires CT2_HIP_CACHE_DENSE_WEIGHTS=1, "
+                   "and CT2_CUDA_TRUE_FP16_GEMM=0";
+  const auto activation = ops::ActivationType::ReLU;
+  for (const auto& shape : std::vector<Shape>{{33, 17}, {1024, 1024}}) {
+    const dim_t m = shape[0], k = shape[1];
+    // Recreate layers/models with different weights to catch stale lifetime state.
+    for (int lifetime = 0; lifetime < 3; ++lifetime) {
+      std::vector<float16_t> weights(m*k), biases(m);
+      for (dim_t i = 0; i < m*k; ++i)
+        weights[i] = float16_t((int(i % 17) - 8 + lifetime) / 16.f);
+      for (dim_t i = 0; i < m; ++i)
+        biases[i] = float16_t((int(i % 5) - 2) / 8.f);
+      StorageView weight(shape, weights, Device::CUDA);
+      StorageView bias({m}, biases, Device::CUDA);
+      for (bool with_bias : {false, true}) for (bool with_activation : {false, true}) {
+        DenseTestModel model(weight, with_bias ? &bias : nullptr);
+        layers::Dense dense(model, "dense", with_activation ? &activation : nullptr);
+        auto check = [&](dim_t batch, const std::vector<int32_t>& indices, bool with_residual) {
+          const dim_t n = indices.empty() ? m : indices.size();
+          std::vector<float16_t> inputs(batch*k), residuals(batch*n);
+          for (dim_t i = 0; i < batch*k; ++i)
+            inputs[i] = float16_t((int(i % 11) - 5) / 8.f);
+          for (dim_t i = 0; i < batch*n; ++i)
+            residuals[i] = float16_t((int(i % 3) - 1) / 16.f);
+          StorageView input({1, batch, k}, inputs, Device::CUDA);
+          StorageView residual({1, batch, n}, residuals, Device::CUDA);
+          StorageView output(DataType::FLOAT16, Device::CUDA);
+          dense(input, output, with_residual ? &residual : nullptr);
+          auto cpu = output.to(Device::CPU);
+          ASSERT_EQ(output.shape(), (Shape{1, batch, n}));
+          for (dim_t b = 0; b < batch; ++b) for (dim_t j = 0; j < n; ++j) {
+            const dim_t row = indices.empty() ? j : indices[j];
+            double sum = 0;
+            for (dim_t c = 0; c < k; ++c)
+              sum += double(float(weights[row*k+c])) * float(inputs[b*k+c]);
+            // GEMM rounds to FP16 before the existing fused bias epilogue.
+            float expected = float(float16_t(float(sum)));
+            if (with_bias) expected += float(biases[row]);
+            if (with_residual) expected += float(residuals[b*n+j]);
+            if (with_activation) expected = std::max(0.f, expected);
+            EXPECT_EQ(cpu.data<float16_t>()[b*n+j], float16_t(expected));
+          }
+        };
+        check(1, {}, false);  // Populate owned layout.
+        check(1, {}, true);   // Reuse layout with bias/residual/activation.
+        check(2, {}, true);   // Multi-token fallback keeps the original layout.
+        for (const std::vector<int32_t>& selected :
+             std::vector<std::vector<int32_t>>{{32, 0, 11}, {1, 2}}) {
+          StorageView index({dim_t(selected.size())}, selected, Device::CUDA);
+          dense.select_weights(&index);
+          check(1, selected, true);
+        }
+        dense.select_weights(nullptr);
+        check(1, {}, true);   // Rebuild after selection invalidation.
+        check(1, {}, false);
+      }
+    }
+  }
+}
+
+TEST(HipDenseTest, GemvScalars) {
+  if (get_device_count(Device::CUDA) == 0 || (!read_bool_from_env("CT2_HIP_CACHE_DENSE_WEIGHTS")
+      || read_bool_from_env("CT2_CUDA_TRUE_FP16_GEMM", true)))
+    GTEST_SKIP() << "Requires opt-in HIP FP32-accumulating GEMV";
+  const std::vector<float16_t> av = {float16_t(1.f), float16_t(-2.f), float16_t(.5f)};
+  std::vector<float16_t> bv(15);
+  for (size_t i = 0; i < bv.size(); ++i)
+    bv[i] = float16_t((int(i) - 7) / 8.f);
+  StorageView a({1, 3}, av, Device::CUDA), b({3, 5}, bv, Device::CUDA);
+  for (float alpha : {0.f, 1.f, -.5f}) for (float beta : {0.f, 1.f, -.5f}) {
+    StorageView output({1, 5}, float16_t(.25f), Device::CUDA);
+    ops::Gemm(alpha, beta)(a, b, output);
+    auto cpu = output.to(Device::CPU);
+    for (int j = 0; j < 5; ++j) {
+      double sum = 0;
+      for (int c = 0; c < 3; ++c) sum += double(float(av[c])) * float(bv[c*5+j]);
+      EXPECT_EQ(cpu.data<float16_t>()[j], float16_t(float(alpha*sum + beta*.25)));
+    }
+  }
+}
+#endif

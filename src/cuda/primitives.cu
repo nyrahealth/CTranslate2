@@ -3,6 +3,7 @@
 #ifdef CT2_USE_HIP
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
+#include <limits>
 #include <thrust/extrema.h>
 #define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
@@ -514,6 +515,23 @@ namespace ctranslate2 {
                                       float beta,
                                       float16_t* c, dim_t ldc,
                                       const float16_t*) {
+#ifdef CT2_USE_HIP
+    if (!transpose_a && !transpose_b && m == 1 && n > 0 && k > 0
+        && lda == k && ldb == n && ldc == n
+        && n <= std::numeric_limits<rocblas_int>::max()
+        && k <= std::numeric_limits<rocblas_int>::max()
+        && cuda::prefer_cached_gemv()) {
+      // Row-major x*W is column-major W*x. HSH keeps FP16 storage but
+      // accumulates in FP32; beta and the caller's epilogue are unchanged.
+      ROCBLAS_CHECK(rocblas_hshgemv_strided_batched(
+        cuda::get_rocblas_handle(), rocblas_operation_none, n, k,
+        &alpha, reinterpret_cast<const rocblas_half*>(b), ldb, 0,
+        reinterpret_cast<const rocblas_half*>(a), 1, 0, &beta,
+        reinterpret_cast<rocblas_half*>(c), 1, 0, 1));
+      return;
+    }
+#endif
+
     const __half alpha_h = alpha;
     const __half beta_h = beta;
 
@@ -627,6 +645,32 @@ namespace ctranslate2 {
                                                     float beta,
                                                     float16_t* c, dim_t ldc, dim_t stridec,
                                                     dim_t batch_size) {
+#ifdef CT2_USE_HIP
+    // Single-query Medium attention on gfx1010. Row-major A is the vector;
+    // row-major B is a column-major 64 x length matrix for rocBLAS.
+    // Value GEMV requires separate experimental consent: different FP32
+    // reductions can flip close token choices, not just word timestamps.
+    const dim_t length = transpose_b ? n : k;
+    const bool query_key = transpose_b && k == 64
+      && ((length >= 1 && length <= 448) || length == 1500);
+    const bool value = !transpose_b && n == 64 && length == 1500;
+    if (!transpose_a && m == 1 && batch_size == 16
+        && ((query_key && cuda::prefer_attention_gemv())
+            || (value && cuda::prefer_attention_value_gemv()))
+        && lda == k && ldb == 64 && ldc == n
+        && stridea == k && strideb == 64 * length && stridec == n
+        && alpha == (transpose_b ? 0.125f : 1.f) && beta == 0.f) {
+      ROCBLAS_CHECK(rocblas_hshgemv_strided_batched(
+        cuda::get_rocblas_handle(),
+        transpose_b ? rocblas_operation_transpose : rocblas_operation_none,
+        64, length, &alpha,
+        reinterpret_cast<const rocblas_half*>(b), ldb, strideb,
+        reinterpret_cast<const rocblas_half*>(a), 1, stridea,
+        &beta, reinterpret_cast<rocblas_half*>(c), 1, stridec, batch_size));
+      return;
+    }
+#endif
+
     const __half alpha_h = alpha;
     const __half beta_h = beta;
 
@@ -742,7 +786,15 @@ namespace ctranslate2 {
   template<>
   template <typename T>
   void cross_device_primitives<Device::CPU, Device::CUDA>::copy(const T* x, T* y, dim_t size) {
+#ifdef CT2_USE_HIP
+    // CT2 accepts pageable host buffers, including short-lived constructor
+    // inputs. Use the stream-aware synchronous HIP copy: the async pageable
+    // path can return success with corrupt data on gfx1010 / ROCm SDK 10.0.0.
+    CUDA_CHECK(hipMemcpyWithStream(y, x, size * sizeof (T), hipMemcpyHostToDevice,
+                                  cuda::get_cuda_stream()));
+#else
     CUDA_CHECK(cudaMemcpyAsync(y, x, size * sizeof (T), cudaMemcpyHostToDevice, cuda::get_cuda_stream()));
+#endif
   }
 
   template<>

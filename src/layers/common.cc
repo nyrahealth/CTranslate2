@@ -5,6 +5,9 @@
 #include "ctranslate2/ops/activation.h"
 #include "cpu/backend.h"
 #include "dispatch.h"
+#ifdef CT2_USE_HIP
+#  include "cuda/utils.h"
+#endif
 
 namespace ctranslate2 {
   namespace layers {
@@ -278,6 +281,7 @@ namespace ctranslate2 {
                                ? &model.get_variable(scope + "/weight_compensation")
                                : nullptr)
       , _partial_weight(_weight.device(), _weight.dtype())
+      , _cached_weight(_weight.device(), _weight.dtype())
       , _partial_bias(_weight.device(), _bias ? _bias->dtype() : DataType::FLOAT32)
       , _partial_qscale(_weight.device(), DataType::FLOAT32)
       , _partial_u8_shift_compensation(_weight.device(), DataType::INT32)
@@ -311,6 +315,7 @@ namespace ctranslate2 {
     }
 
     void Dense::select_weights(const StorageView* index, const StorageView* extra_bias) {
+      _cached_weight.release();
       if (index) {
         if (_packed_weight)
           throw std::runtime_error("Can't select pre-packed weight");
@@ -437,7 +442,25 @@ namespace ctranslate2 {
         }
 #endif
       } else {
-        _gemm_op(input, *weight, output, nullptr, bias, residual);
+#ifdef CT2_USE_HIP
+        // Keep the original layout for multi-token GEMM and selected weights.
+        // Opt-in: this retains an additional FP16 copy per participating layer.
+        if (!_packed_weight && !affected_by_tp && weight == &_weight
+            && input.device() == Device::CUDA && input.dtype() == DataType::FLOAT16
+            && weight->dtype() == DataType::FLOAT16 && weight->rank() == 2
+            && input.rank() >= 2 && input.dim(-1) > 0
+            && input.size() == input.dim(-1) && input.dim(-1) == weight->dim(1)
+            && cuda::prefer_cached_gemv()) {
+          if (_cached_weight.empty()) {
+            StorageView cached(weight->dtype(), weight->device());
+            ops::Transpose()(*weight, cached);
+            _cached_weight = std::move(cached);
+          }
+          const ops::Gemm gemv_op(1, 0, false, false, false, false, _activation_type);
+          gemv_op(input, _cached_weight, output, nullptr, bias, residual);
+        } else
+#endif
+          _gemm_op(input, *weight, output, nullptr, bias, residual);
       }
     }
 

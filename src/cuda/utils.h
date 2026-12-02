@@ -5,6 +5,7 @@
 #ifdef CT2_USE_HIP
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
+#include <rocblas/rocblas.h>
 #include <thrust/execution_policy.h>
 #include <hipcub/hipcub.hpp>
 #ifdef CT2_WITH_TENSOR_PARALLEL
@@ -46,6 +47,23 @@
 
 namespace ctranslate2 {
   namespace cuda {
+
+#ifdef CT2_USE_HIP
+    // Opt-in gfx1010 dense-weight layout, using FP32 accumulation only.
+    bool prefer_cached_gemv();
+    bool prefer_attention_gemv();
+    bool prefer_attention_value_gemv();
+    bool prefer_softmax_row_policy();
+    rocblas_handle get_rocblas_handle();
+
+#define ROCBLAS_CHECK(ans)                                               \
+    do {                                                                \
+      const auto status = (ans);                                        \
+      if (status != rocblas_status_success)                              \
+        THROW_RUNTIME_ERROR("rocBLAS failed with status "                \
+                            + std::to_string(static_cast<int>(status))); \
+    } while (false)
+#endif
 
 #ifdef CT2_WITH_TENSOR_PARALLEL
 #define MPI_CHECK(ans)                                                  \

@@ -38,6 +38,12 @@ The project is production-oriented and comes with [backward compatibility guaran
 
 Some of these features are difficult to achieve with standard deep learning frameworks and are the motivation for this project.
 
+## CrisperWhisper HIP / RX 5700 XT experiments
+
+See [tested gfx1010 flags, individual/combined measurements and validation limits](docs/rocm_gfx1010.md).
+These optimizations were **only tested on an RX 5700 XT**. Experimental flags
+remain disabled by default; no runtime image or standalone HIP wheel is published.
+
 ## Installation and usage
 
 CTranslate2 can be installed with pip:

@@ -55,3 +55,73 @@ INSTANTIATE_TEST_SUITE_P(CPU, PrimitiveTest, ::testing::Values(Device::CPU));
 #ifdef CT2_WITH_CUDA
 INSTANTIATE_TEST_SUITE_P(CUDA, PrimitiveTest, ::testing::Values(Device::CUDA));
 #endif
+
+#ifdef CT2_USE_HIP
+#include "env.h"
+
+TEST(HipAttentionTest, BatchedGemvAndFallbacks) {
+  if (get_device_count(Device::CUDA) == 0)
+    GTEST_SKIP() << "HIP GPU required";
+  if (read_bool_from_env("CT2_CUDA_TRUE_FP16_GEMM", true))
+    GTEST_SKIP() << "FP32 reference requires CT2_CUDA_TRUE_FP16_GEMM=0";
+  // Run fresh processes for all query/key and experimental value flag combinations.
+  // Dyadic inputs keep the FP32 reduction exact; reference indexing is row-major.
+  auto check = [](bool tb, dim_t length, dim_t rows, dim_t batch,
+                  dim_t padding, bool broadcast, bool ta, float alpha, float beta) {
+    const dim_t n = tb ? length : 64, k = tb ? 64 : length;
+    const dim_t lda = (ta ? rows : k) + padding;
+    const dim_t ldb = (tb ? k : n) + padding, ldc = n + padding;
+    const dim_t sa = (ta ? k : rows) * lda;
+    const dim_t sb = (tb ? n : k) * ldb, sc = rows * ldc;
+    std::vector<float16_t> av(batch * sa), bv(batch * sb), cv(batch * sc);
+    for (dim_t i = 0; i < dim_t(av.size()); ++i)
+      av[i] = float16_t((int(i % 17) - 8) / 16.f);
+    for (dim_t i = 0; i < dim_t(bv.size()); ++i)
+      bv[i] = float16_t((int(i % 19) - 9) / 16.f);
+    for (dim_t i = 0; i < dim_t(cv.size()); ++i)
+      cv[i] = float16_t((int(i % 7) - 3) / 8.f);
+    StorageView a({batch * sa}, av, Device::CUDA);
+    StorageView b({batch * sb}, bv, Device::CUDA);
+    StorageView c({batch * sc}, cv, Device::CUDA);
+    primitives<Device::CUDA>::gemm_batch_strided(
+      ta, tb, rows, n, k, alpha, a.data<float16_t>(), lda, sa,
+      b.data<float16_t>(), ldb, broadcast ? 0 : sb,
+      beta, c.data<float16_t>(), ldc, sc, batch);
+    const auto cpu = c.to(Device::CPU);
+    SCOPED_TRACE(::testing::Message() << "tb=" << tb << " length=" << length
+                 << " rows=" << rows << " batch=" << batch << " pad=" << padding
+                 << " broadcast=" << broadcast << " ta=" << ta
+                 << " alpha=" << alpha << " beta=" << beta);
+    for (dim_t z = 0; z < batch; ++z) for (dim_t row = 0; row < rows; ++row) {
+      for (dim_t col = 0; col < n; ++col) {
+        double sum = 0;
+        for (dim_t j = 0; j < k; ++j) {
+          const auto ai = z * sa + (ta ? j * lda + row : row * lda + j);
+          const auto bi = (broadcast ? 0 : z * sb) + (tb ? col * ldb + j : j * ldb + col);
+          sum += double(float(av[ai])) * float(bv[bi]);
+        }
+        const auto ci = z * sc + row * ldc + col;
+        ASSERT_EQ(cpu.data<float16_t>()[ci], float16_t(float(alpha * sum + beta * float(cv[ci]))));
+      }
+      for (dim_t col = n; col < ldc; ++col) {
+        const auto ci = z * sc + row * ldc + col;
+        ASSERT_EQ(cpu.data<float16_t>()[ci], cv[ci]);  // Padding remains untouched.
+      }
+    }
+  };
+  for (bool tb : {false, true}) {
+    const float alpha = tb ? .125f : 1.f;
+    for (dim_t length : {1, 7, 64, 127, 448, 449, 1499, 1500, 1501})
+      check(tb, length, 1, 16, 0, false, false, alpha, 0.f);
+    for (dim_t length : {127, 1500}) {
+      check(tb, length, 2, 16, 0, false, false, alpha, 0.f);
+      check(tb, length, 1, 2, 0, false, false, alpha, 0.f);
+      check(tb, length, 1, 16, 3, false, false, alpha, 0.f);
+      check(tb, length, 1, 16, 0, true, false, alpha, 0.f);
+      check(tb, length, 1, 16, 0, false, true, alpha, 0.f);
+      check(tb, length, 1, 16, 0, false, false, -.5f, 0.f);
+      check(tb, length, 1, 16, 0, false, false, alpha, .5f);
+    }
+  }
+}
+#endif

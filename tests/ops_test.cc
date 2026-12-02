@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstring>
 #include "test_utils.h"
 #include "ctranslate2/layers/attention.h"
 #include "ctranslate2/ops/ops.h"
@@ -221,6 +222,65 @@ TEST_P(OpDeviceTest, TileMiddleDim) {
   StorageView output(device);
   ops::Tile(1, 3)(input, output);
   expect_storage_eq(output, expected_output);
+}
+
+// Independent byte-indexing reference: append shape, empty/non-vectorizable
+// fallbacks, negative axis, and all supported copy dtypes. No FP tolerance.
+TEST_P(OpDeviceTest, ConcatAppendBits) {
+  const Device device = GetParam();
+  for (DataType dtype : {DataType::FLOAT16, DataType::FLOAT32, DataType::BFLOAT16,
+                         DataType::INT8, DataType::INT16, DataType::INT32}) {
+    for (dim_t width : {7, 8, 63, 64}) {
+      for (dim_t length : {0, 1, 7, 127, 448}) {
+        SCOPED_TRACE(::testing::Message() << dtype_name(dtype) << " width=" << width
+                     << " length=" << length);
+        StorageView a_cpu({2, 3, length, width}, dtype);
+        StorageView b_cpu({2, 3, 1, width}, dtype);
+        const size_t item_size = a_cpu.item_size();
+        auto* a_bytes = static_cast<unsigned char*>(a_cpu.buffer());
+        auto* b_bytes = static_cast<unsigned char*>(b_cpu.buffer());
+        for (size_t i = 0; i < a_cpu.size() * item_size; ++i)
+          a_bytes[i] = (i * 79 + 13) % 256;
+        for (size_t i = 0; i < b_cpu.size() * item_size; ++i)
+          b_bytes[i] = (i * 113 + 7) % 256;
+        StorageView a = a_cpu.to(device);
+        StorageView b = b_cpu.to(device);
+        StorageView output(dtype, device);
+        ops::Concat(-2)({&a, &b}, output);
+        StorageView actual = output.to(Device::CPU);
+        assert_vector_eq(actual.shape(), Shape{2, 3, length + 1, width});
+        const auto* bytes = static_cast<const unsigned char*>(actual.buffer());
+        const size_t a_row = length * width * item_size;
+        const size_t b_row = width * item_size;
+        for (size_t row = 0; row < 6; ++row) {
+          if (a_row)
+            EXPECT_EQ(std::memcmp(bytes + row * (a_row + b_row), a_bytes + row * a_row, a_row), 0);
+          EXPECT_EQ(std::memcmp(bytes + row * (a_row + b_row) + a_row, b_bytes + row * b_row, b_row), 0);
+        }
+        // Empty second input must preserve the original input exactly as well.
+        if (length == 0) {
+          ops::Concat(2)({&b, &a}, output);
+          actual = output.to(Device::CPU);
+          EXPECT_EQ(std::memcmp(actual.buffer(), b_cpu.buffer(), b_cpu.size() * item_size), 0);
+        }
+      }
+    }
+  }
+}
+
+TEST_P(OpDeviceTest, ConcatAliasedViews) {
+  const Device device = GetParam();
+  // Existing supported identity-copy case: inputs view their final locations.
+  // This is not a promise of arbitrary in-place concatenation support.
+  std::vector<float16_t> values(24);
+  for (size_t i = 0; i < values.size(); ++i)
+    values[i] = float16_t(float(i));
+  StorageView output({1, 3, 8}, values, device);
+  StorageView a({1, 2, 8}, output.data<float16_t>(), device);
+  StorageView b({1, 1, 8}, output.data<float16_t>() + 16, device);
+  StorageView expected(output);
+  ops::Concat(1)({&a, &b}, output);
+  expect_storage_eq(output, expected);
 }
 
 TEST_P(OpDeviceTest, ConcatEmpty) {
@@ -765,6 +825,46 @@ TEST_P(OpDeviceFPTest, TopPMask) {
   ops::TopPMask(0.97)(x, y);
 
   expect_storage_eq(y.to_float32(), expected, error);
+}
+
+TEST_P(OpDeviceFPTest, SoftMaxRowPolicyReference) {
+  const auto param = GetParam();
+  for (dim_t cols : {1023, 1024, 1500, 2048, 2049}) {
+    for (dim_t rows : {1, 16, 64, 1024}) {
+      SCOPED_TRACE(::testing::Message() << "rows=" << rows << " cols=" << cols);
+      std::vector<float> values(rows * cols);
+      std::vector<int32_t> lengths(rows);
+      for (dim_t i = 0; i < rows * cols; ++i)
+        values[i] = (int(i % 97) - 48) * 0.125f;
+      for (dim_t row = 0; row < rows; ++row)
+        lengths[row] = cols - row % 7;
+      StorageView input = StorageView({rows, cols}, values).to(param.dtype).to(param.device);
+      StorageView mask({rows}, lengths, param.device);
+      StorageView output(param.dtype, param.device);
+      for (bool masked : {false, true}) {
+        if (masked)
+          ops::SoftMax()(input, mask, output);
+        else
+          ops::SoftMax()(input, output);
+        const auto actual = output.to(Device::CPU).to_float32();
+        for (dim_t row = 0; row < rows; ++row) {
+          const dim_t size = masked ? lengths[row] : cols;
+          double sum = 0;
+          for (dim_t col = 0; col < size; ++col)
+            sum += std::exp(double(values[row * cols + col]));
+          for (dim_t col = 0; col < cols; ++col) {
+            const double ref = col < size ? std::exp(double(values[row * cols + col])) / sum : 0;
+            const float got = actual.data<float>()[row * cols + col];
+            ASSERT_TRUE(std::isfinite(got));
+            if (col >= size)
+              ASSERT_EQ(got, 0);
+            else
+              ASSERT_NEAR(got, ref, param.dtype == DataType::BFLOAT16 ? 0.0001 : 0.00002);
+          }
+        }
+      }
+    }
+  }
 }
 
 TEST_P(OpDeviceFPTest, SoftMax) {

@@ -701,6 +701,7 @@ elseif(WITH_HIP)
 
   find_package(hiprand REQUIRED)
   find_package(hipblas REQUIRED)
+  find_package(rocblas REQUIRED)
   find_package(rocprim REQUIRED)
   find_package(rocthrust REQUIRED)
   find_package(hipcub REQUIRED)
@@ -766,7 +767,7 @@ elseif(WITH_HIP)
   add_compile_definitions(__HIP_PLATFORM_AMD__)
   add_compile_definitions(__HIP_PLATFORM_HCC__)
   target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/include ${ROCM_PATH}/include /include)
-  target_link_libraries(${PROJECT_NAME} PRIVATE hiprand roc::hipblas roc::rocprim roc::rocthrust hip::hipcub)
+  target_link_libraries(${PROJECT_NAME} PRIVATE hiprand roc::hipblas roc::rocblas roc::rocprim roc::rocthrust hip::hipcub)
 
   set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 
