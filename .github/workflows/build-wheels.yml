@@ -6,7 +6,7 @@ name: Build and publish wheels
 # manylinux_2_28 container, CUDA 12.8 with CUDA_DYNAMIC_LOADING=ON (libcublas is
 # dlopen'd at runtime, so wheels stay small and also run on CPU-only machines)
 # and CUDA_ARCH_LIST="Common" (sm_50..sm_90 + PTX forward-compat for newer GPUs).
-# One wheel per CPython version, Linux x86_64.
+# One wheel per CPython version, for Linux x86_64, Windows x86_64 and macOS arm64.
 #
 # Publishing uses PyPI Trusted Publishing (OIDC) — configure the publisher on
 # https://pypi.org/manage/account/publishing/ for project
@@ -22,8 +22,17 @@ on:
 
 jobs:
   build-wheels:
-    name: Build wheels (Linux x86_64, CUDA)
-    runs-on: ubuntu-22.04
+    name: Build wheels (${{ matrix.os }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+          - os: windows-2022
+            arch: AMD64
+          - os: macos-15
+            arch: arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -37,10 +46,14 @@ jobs:
           output-dir: python/wheelhouse
         env:
           CIBW_ENVIRONMENT_PASS_LINUX: CIBW_ARCHS
+          CIBW_ENVIRONMENT_WINDOWS: CTRANSLATE2_ROOT='${{ github.workspace }}\install'
+          CIBW_ENVIRONMENT_MACOS: "CTRANSLATE2_ROOT='/usr/local' MACOSX_DEPLOYMENT_TARGET=11.00"
           CIBW_BEFORE_ALL_LINUX: python/tools/prepare_build_environment_linux.sh
+          CIBW_BEFORE_ALL_MACOS: python/tools/prepare_build_environment_macos.sh
+          CIBW_BEFORE_ALL_WINDOWS: bash python/tools/prepare_build_environment_windows.sh
           CIBW_BEFORE_BUILD: pip install -r python/install_requirements.txt
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-          CIBW_ARCHS: x86_64
+          CIBW_ARCHS: ${{ matrix.arch }}
           # CPython only; crisperwhisper needs >=3.10 but the fork itself
           # follows upstream's >=3.9.
           CIBW_SKIP: "pp* *-musllinux_*"
@@ -48,15 +61,16 @@ jobs:
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: wheels
+          name: wheels-${{ matrix.os }}-${{ matrix.arch }}
           path: python/wheelhouse/*.whl
 
   smoke-test:
     name: Smoke test (fork APIs present)
     needs: [build-wheels]
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
         python-version: ["3.10", "3.13"]
 
     steps:
@@ -67,16 +81,19 @@ jobs:
       - name: Download wheels
         uses: actions/download-artifact@v4
         with:
-          name: wheels
+          pattern: wheels-${{ matrix.os }}-*
+          merge-multiple: true
           path: dist/
 
       - name: Install wheel on a clean machine
+        shell: bash
         run: |
-          pip install dist/*cp$(python -c 'import sys; print("%d%d" % sys.version_info[:2])')*manylinux*.whl
+          pip install dist/*cp$(python -c 'import sys; print("%d%d" % sys.version_info[:2])')*.whl
 
       # Guards against re-publishing a build without the CrisperWhisper
       # speculative/dual decoding APIs (the 4.7.1.post1 mistake).
       - name: Verify fork APIs
+        shell: bash
         run: |
           python - <<'EOF'
           import ctranslate2
@@ -112,7 +129,8 @@ jobs:
       - name: Download wheels
         uses: actions/download-artifact@v4
         with:
-          name: wheels
+          pattern: wheels-*
+          merge-multiple: true
           path: dist/
 
       - name: List wheels
